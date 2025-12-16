@@ -1,0 +1,240 @@
+name: OpenBMC Firmware Validation
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main ]
+  schedule:
+    # Run nightly tests at 2 AM UTC
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+    inputs:
+      target:
+        description: 'Target BMC to test'
+        required: true
+        default: 'default'
+      test_suite:
+        description: 'Test suite to run (all, power, ipmi, redfish, sensors, logs)'
+        required: false
+        default: 'all'
+
+jobs:
+  validation:
+    name: BMC Validation Tests
+    runs-on: ubuntu-latest
+    
+    strategy:
+      matrix:
+        python-version: ['3.9', '3.10', '3.11']
+      fail-fast: false
+    
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v4
+        with:
+          python-version: ${{ matrix.python-version }}
+      
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ipmitool
+      
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      
+      - name: Create configuration
+        env:
+          BMC_HOSTNAME: ${{ secrets.BMC_HOSTNAME }}
+          BMC_USERNAME: ${{ secrets.BMC_USERNAME }}
+          BMC_PASSWORD: ${{ secrets.BMC_PASSWORD }}
+        run: |
+          mkdir -p config
+          cat > config/targets.yaml << EOF
+          targets:
+            default:
+              hostname: "${BMC_HOSTNAME}"
+              username: "${BMC_USERNAME}"
+              password: "${BMC_PASSWORD}"
+              ssh_port: 22
+              ipmi_interface: "lanplus"
+              redfish_port: 443
+              redfish_verify_ssl: false
+          
+          test_config:
+            timeouts:
+              power_on: 120
+              power_off: 120
+              bmc_reboot: 300
+              firmware_update: 600
+            stress_tests:
+              power_cycle_count: 10
+              rapid_toggle_count: 20
+              sensor_reading_count: 10
+            sensor_limits:
+              temperature_max: 85
+              temperature_min: 0
+              voltage_tolerance: 0.15
+            log_analysis:
+              max_critical_errors: 10
+              max_boot_failures_pct: 0.01
+              journalctl_lookback: "24 hours"
+          EOF
+      
+      - name: Run tests - All
+        if: github.event.inputs.test_suite == '' || github.event.inputs.test_suite == 'all'
+        run: |
+          pytest tests/ \
+            --target=${{ github.event.inputs.target || 'default' }} \
+            --config=config/targets.yaml \
+            --html=reports/report.html \
+            --junitxml=reports/junit.xml \
+            || true
+      
+      - name: Run tests - Power
+        if: github.event.inputs.test_suite == 'power'
+        run: |
+          pytest tests/power/ \
+            --target=${{ github.event.inputs.target || 'default' }} \
+            --config=config/targets.yaml
+      
+      - name: Run tests - IPMI
+        if: github.event.inputs.test_suite == 'ipmi'
+        run: |
+          pytest tests/ipmi/ \
+            --target=${{ github.event.inputs.target || 'default' }} \
+            --config=config/targets.yaml
+      
+      - name: Run tests - Redfish
+        if: github.event.inputs.test_suite == 'redfish'
+        run: |
+          pytest tests/redfish/ \
+            --target=${{ github.event.inputs.target || 'default' }} \
+            --config=config/targets.yaml
+      
+      - name: Run tests - Sensors
+        if: github.event.inputs.test_suite == 'sensors'
+        run: |
+          pytest tests/sensors/ \
+            --target=${{ github.event.inputs.target || 'default' }} \
+            --config=config/targets.yaml
+      
+      - name: Run tests - Logs
+        if: github.event.inputs.test_suite == 'logs'
+        run: |
+          pytest tests/logs/ \
+            --target=${{ github.event.inputs.target || 'default' }} \
+            --config=config/targets.yaml
+      
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v3
+        with:
+          name: test-reports-python-${{ matrix.python-version }}
+          path: |
+            reports/
+            !reports/*.log
+      
+      - name: Upload test logs
+        if: always()
+        uses: actions/upload-artifact@v3
+        with:
+          name: test-logs-python-${{ matrix.python-version }}
+          path: reports/*.log
+      
+      - name: Publish test results
+        if: always()
+        uses: EnricoMi/publish-unit-test-result-action@v2
+        with:
+          files: reports/junit.xml
+          check_name: Test Results (Python ${{ matrix.python-version }})
+  
+  stress-tests:
+    name: Stress Tests
+    runs-on: ubuntu-latest
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    needs: validation
+    
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      
+      - name: Set up Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.11'
+      
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ipmitool
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      
+      - name: Create configuration
+        env:
+          BMC_HOSTNAME: ${{ secrets.BMC_HOSTNAME }}
+          BMC_USERNAME: ${{ secrets.BMC_USERNAME }}
+          BMC_PASSWORD: ${{ secrets.BMC_PASSWORD }}
+        run: |
+          mkdir -p config
+          cat > config/targets.yaml << EOF
+          targets:
+            default:
+              hostname: "${BMC_HOSTNAME}"
+              username: "${BMC_USERNAME}"
+              password: "${BMC_PASSWORD}"
+              ssh_port: 22
+              ipmi_interface: "lanplus"
+              redfish_port: 443
+              redfish_verify_ssl: false
+          EOF
+      
+      - name: Run stress tests
+        run: |
+          pytest tests/ -m stress \
+            --target=default \
+            --config=config/targets.yaml \
+            --html=reports/stress-report.html
+      
+      - name: Upload stress test reports
+        if: always()
+        uses: actions/upload-artifact@v3
+        with:
+          name: stress-test-reports
+          path: reports/
+
+  lint:
+    name: Code Quality
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      
+      - name: Set up Python
+        uses: actions/setup-python@v4
+        with:
+          python-version: '3.11'
+      
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install black flake8 pylint mypy
+      
+      - name: Check code formatting with Black
+        run: black --check openbmc/ tests/
+        continue-on-error: true
+      
+      - name: Lint with flake8
+        run: flake8 openbmc/ tests/ --max-line-length=100 --ignore=E203,W503
+        continue-on-error: true
+      
+      - name: Lint with pylint
+        run: pylint openbmc/ --disable=C0111,R0913,R0914
+        continue-on-error: true

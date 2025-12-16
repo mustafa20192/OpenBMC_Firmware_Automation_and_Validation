@@ -1,0 +1,1 @@
+"""IPMI automation tests"""

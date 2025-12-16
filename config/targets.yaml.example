@@ -1,0 +1,58 @@
+# Target BMC configurations
+# Copy this to targets.yaml and update with your BMC details
+
+targets:
+  default:
+    hostname: "192.168.1.100"
+    username: "root"
+    password: "0penBmc"
+    ssh_port: 22
+    ipmi_interface: "lanplus"
+    redfish_port: 443
+    redfish_verify_ssl: false
+  
+  # Example: Multiple BMC targets
+  bmc1:
+    hostname: "10.0.1.10"
+    username: "admin"
+    password: "admin123"
+    ssh_port: 22
+    ipmi_interface: "lanplus"
+    redfish_port: 443
+    redfish_verify_ssl: false
+  
+  bmc2:
+    hostname: "10.0.1.11"
+    username: "admin"
+    password: "admin123"
+    ssh_port: 22
+    ipmi_interface: "lanplus"
+    redfish_port: 443
+    redfish_verify_ssl: false
+
+# Test configuration
+test_config:
+  # Timeout values (seconds)
+  timeouts:
+    power_on: 120
+    power_off: 120
+    bmc_reboot: 300
+    firmware_update: 600
+  
+  # Stress test parameters
+  stress_tests:
+    power_cycle_count: 10
+    rapid_toggle_count: 20
+    sensor_reading_count: 10
+  
+  # Sensor thresholds
+  sensor_limits:
+    temperature_max: 85  # Celsius
+    temperature_min: 0
+    voltage_tolerance: 0.15  # 15%
+  
+  # Log analysis
+  log_analysis:
+    max_critical_errors: 10
+    max_boot_failures_pct: 0.01
+    journalctl_lookback: "24 hours"
